@@ -36,7 +36,7 @@ data class GeminiConfig(
 
     companion object {
         const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
     }
 }
 

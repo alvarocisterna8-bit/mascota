@@ -55,7 +55,7 @@ class GeminiBrainTest {
         val validated = ForceGuiValidator().validate(env, SpriteId.BLOB)
 
         assertTrue(validated.issues.isEmpty(), "issues: ${validated.issues}")
-        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", http.lastUrl)
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", http.lastUrl)
         assertEquals("test-key", http.lastHeaders["x-goog-api-key"])
         assertFalse(http.lastUrl!!.contains("test-key"))
         assertEquals("Hora en Tokio", assertNotNull(validated.card).title)
