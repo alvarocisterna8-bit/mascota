@@ -1,5 +1,7 @@
 package com.mascota.asistente.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.PixelFormat
@@ -9,6 +11,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
@@ -20,6 +24,7 @@ import com.mascota.asistente.data.SettingsStore
 import com.mascota.asistente.render.ForceGuiLayer
 import com.mascota.asistente.render.MascotBubble
 import com.mascota.forcegui.ForceGuiState
+import com.mascota.forcegui.MascotState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,10 +36,10 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Dos ventanas TYPE_APPLICATION_OVERLAY:
- *  1) Ventana de la mascota (pequeña, recibe gestos con coordenadas raw).
- *  2) Ventana de tarjeta/toast (solo existe mientras hay algo que mostrar; se ancla arriba o abajo de
- *     la mascota según en qué mitad de la pantalla esté). Así nunca tapa toda la app que hay debajo.
+ * Dos ventanas TYPE_APPLICATION_OVERLAY con comportamiento tipo Siri:
+ *  - En reposo (`IDLE`, sin tarjeta ni toast) la mascota permanece OCULTA (fuera de la pantalla).
+ *  - Cuando la llamás o está respondiendo, sube suavemente desde abajo centrada.
+ *  - Cuando termina de responder (vuelve a `IDLE` y se cierra la tarjeta/toast), baja y se oculta.
  *
  * Todo el contenido visible sale de [state] (Force GUI); este controlador no dibuja nada por su cuenta.
  */
@@ -64,7 +69,11 @@ class OverlayController(
     private var cardParams: WindowManager.LayoutParams? = null
     private var posX = 0f
     private var posY = 0f
+    private var slideAnimator: ValueAnimator? = null
+    private var mascotVisible = false
     private var watchJob: Job? = null
+    private var cardWatchJob: Job? = null
+    private var collapseJob: Job? = null
 
     private fun dp(v: Int) = (v * density).roundToInt()
     private fun sizePx() = dp(if (collapsed.value) COLLAPSED_DP else EXPANDED_DP)
@@ -72,19 +81,105 @@ class OverlayController(
     // ------------------------------------------------------------------ mostrar / ocultar
 
     suspend fun show() {
-        val s = settings.current()
-        val (w, h) = screenSize()
-        posX = if (s.mascotX >= 0) s.mascotX.toFloat() else (w - dp(EXPANDED_DP) - dp(8)).toFloat()
-        posY = if (s.mascotY >= 0) s.mascotY.toFloat() else h * 0.55f
-        clamp()
-
+        // Solo inicializamos el ciclo de vida; la mascota aparece únicamente cuando la invocás.
         owner.create()
         owner.resume()
 
+        // Mostrar/ocultar mascota según si está activa o mostrando tarjeta/toast.
+        watchJob = scope.launch {
+            state
+                .map { it.sprite.state != MascotState.IDLE || it.card != null || it.toast != null }
+                .distinctUntilChanged()
+                .collect { active ->
+                    if (active) showMascotFromBottom() else hideMascotToBottom()
+                }
+        }
+
+        // La ventana de tarjeta aparece/desaparece según haya card o toast.
+        cardWatchJob = scope.launch {
+            state
+                .map { it.card != null || it.toast != null }
+                .distinctUntilChanged()
+                .collect { visible ->
+                    if (visible) showCardWindow() else hideCardWindow()
+                }
+        }
+
+        collapseJob = scope.launch { collapsed.collect { if (mascotVisible) applyMascotLayout() } }
+    }
+
+    fun hide() {
+        watchJob?.cancel()
+        cardWatchJob?.cancel()
+        collapseJob?.cancel()
+        slideAnimator?.cancel()
+        slideAnimator = null
+        hideCardWindow()
+        removeMascotWindow()
+        mascotVisible = false
+        owner.destroy()
+    }
+
+    /** Rotación / cambio de pantalla. */
+    fun onScreenChanged() {
+        if (!mascotVisible) return
+        val (w, h) = screenSize()
+        val size = sizePx()
+        posX = (w - size) / 2f
+        posY = h - size - dp(BOTTOM_MARGIN_DP).toFloat()
+        clamp()
+        applyMascotLayout()
+    }
+
+    private fun showMascotFromBottom() {
+        val (w, h) = screenSize()
+        val size = sizePx()
+        val targetX = (w - size) / 2f
+        val targetY = (h - size - dp(BOTTOM_MARGIN_DP)).toFloat()
+        val offscreenY = (h + dp(24)).toFloat()
+
+        posX = targetX
+        if (mascotRoot == null) {
+            posY = offscreenY
+            addMascotWindow(posX.roundToInt(), posY.roundToInt())
+        }
+        mascotVisible = true
+        animateY(from = posY, to = targetY, durationMs = 260, decelerate = true, onEnd = null)
+    }
+
+    private fun hideMascotToBottom() {
+        if (!mascotVisible && mascotRoot == null) return
+        val (_, h) = screenSize()
+        val offscreenY = (h + dp(24)).toFloat()
+        mascotVisible = false
+        animateY(from = posY, to = offscreenY, durationMs = 220, decelerate = false) {
+            if (!mascotVisible) removeMascotWindow()
+        }
+    }
+
+    private fun animateY(from: Float, to: Float, durationMs: Long, decelerate: Boolean, onEnd: (() -> Unit)?) {
+        slideAnimator?.cancel()
+        slideAnimator = ValueAnimator.ofFloat(from, to).apply {
+            duration = durationMs
+            interpolator = if (decelerate) DecelerateInterpolator() else AccelerateInterpolator()
+            addUpdateListener {
+                posY = it.animatedValue as Float
+                applyRawMascotPosition()
+            }
+            if (onEnd != null) {
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) = onEnd()
+                })
+            }
+            start()
+        }
+    }
+
+    private fun addMascotWindow(x: Int, y: Int) {
         val params = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = posX.roundToInt()
-            y = posY.roundToInt()
+            this.x = x
+            this.y = y
         }
         val root = TouchRoot(context)
         val compose = ComposeView(context).apply {
@@ -96,35 +191,18 @@ class OverlayController(
         wm.addView(root, params)
         mascotRoot = root
         mascotParams = params
-
-        // La ventana de tarjeta aparece/desaparece según haya card o toast.
-        watchJob = scope.launch {
-            state.map { it.card != null || it.toast != null }.distinctUntilChanged().collect { visible ->
-                if (visible) showCardWindow() else hideCardWindow()
-            }
-        }
-        scope.launch { collapsed.collect { applyMascotLayout() } }
     }
 
-    fun hide() {
-        watchJob?.cancel()
-        hideCardWindow()
+    private fun removeMascotWindow() {
         mascotRoot?.let { runCatching { wm.removeView(it) } }
         mascotRoot = null
-        owner.destroy()
-    }
-
-    /** Rotación / cambio de pantalla. */
-    fun onScreenChanged() {
-        clamp()
-        applyMascotLayout()
+        mascotParams = null
     }
 
     // ------------------------------------------------------------------ gestos
 
     private val gestures = object : MascotTouchHandler.Listener {
         override fun onTap() {
-            // Con tarjeta visible, tocar la mascota la cierra; si no, colapsa/expande.
             val s = state.value
             if (s.card != null || s.toast != null) callbacks.onDismissCard() else collapsed.value = !collapsed.value
         }
@@ -132,38 +210,16 @@ class OverlayController(
         override fun onDoubleTap() = callbacks.onTogglePause()
 
         override fun onDrag(dx: Float, dy: Float) {
+            slideAnimator?.cancel()
             posX += dx
             posY += dy
             clamp()
             applyMascotLayout()
         }
 
-        override fun onDragEnd() = snapToEdge()
+        override fun onDragEnd() = Unit
         override fun onLongPressStart() = callbacks.onPttPress()
         override fun onLongPressEnd(cancelled: Boolean) = callbacks.onPttRelease(cancelled)
-    }
-
-    private fun snapToEdge() {
-        val (w, _) = screenSize()
-        val size = sizePx()
-        val target = if (posX + size / 2f < w / 2f) dp(4).toFloat() else (w - size - dp(4)).toFloat()
-        ValueAnimator.ofFloat(posX, target).apply {
-            duration = 180
-            addUpdateListener {
-                posX = it.animatedValue as Float
-                applyMascotLayout()
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) = persistPosition()
-            })
-            start()
-        }
-    }
-
-    private fun persistPosition() {
-        val x = posX.roundToInt()
-        val y = posY.roundToInt()
-        scope.launch { settings.update { it.copy(mascotX = x, mascotY = y) } }
     }
 
     // ------------------------------------------------------------------ layout
@@ -173,6 +229,15 @@ class OverlayController(
         val size = sizePx()
         posX = posX.coerceIn(0f, (w - size).coerceAtLeast(0).toFloat())
         posY = posY.coerceIn(0f, (h - size).coerceAtLeast(0).toFloat())
+    }
+
+    private fun applyRawMascotPosition() {
+        val p = mascotParams ?: return
+        val v = mascotRoot ?: return
+        p.x = posX.roundToInt()
+        p.y = posY.roundToInt()
+        if (v.isAttachedToWindow) wm.updateViewLayout(v, p)
+        updateCardLayout()
     }
 
     private fun applyMascotLayout() {
@@ -214,18 +279,19 @@ class OverlayController(
         val (w, h) = screenSize()
         val size = sizePx()
         val margin = dp(8)
-        val gap = dp(4)
+        val gap = dp(6)
         val cardW = min(w - 2 * margin, dp(CARD_WIDTH_DP))
         p.width = cardW
         val centerX = posX + size / 2f
         p.x = (centerX - cardW / 2f).roundToInt().coerceIn(margin, (w - cardW - margin).coerceAtLeast(margin))
-        val mascotInTopHalf = posY + size / 2f < h / 2f
+        val visiblePosY = posY.coerceIn(0f, (h - size).coerceAtLeast(0).toFloat())
+        val mascotInTopHalf = visiblePosY + size / 2f < h / 2f
         if (mascotInTopHalf) {
             p.gravity = Gravity.TOP or Gravity.START
-            p.y = (posY + size + gap).roundToInt()
+            p.y = (visiblePosY + size + gap).roundToInt()
         } else {
             p.gravity = Gravity.BOTTOM or Gravity.START
-            p.y = (h - posY + gap).roundToInt()
+            p.y = (h - visiblePosY + gap).roundToInt()
         }
         if (addIfNeeded && !v.isAttachedToWindow) wm.addView(v, p) else if (v.isAttachedToWindow) wm.updateViewLayout(v, p)
     }
@@ -275,5 +341,6 @@ class OverlayController(
         const val EXPANDED_DP = 96
         const val COLLAPSED_DP = 56
         const val CARD_WIDTH_DP = 320
+        const val BOTTOM_MARGIN_DP = 32
     }
 }
