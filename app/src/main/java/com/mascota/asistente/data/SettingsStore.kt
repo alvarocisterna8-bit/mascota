@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
+enum class LlmProvider {
+    GEMINI,
+    ANTHROPIC,
+}
+
 data class AssistantSettings(
     val wakeWord: String = "nexo",
     /** Variantes fonéticas/ortográficas que también disparan (ej. "necso"). */
@@ -29,9 +34,13 @@ data class AssistantSettings(
     val spriteId: SpriteId = SpriteId.BLOB,
     val mascotX: Int = -1,
     val mascotY: Int = -1,
-    /** URL compatible con /v1/messages (idealmente TU proxy). Vacío = sin LLM. */
+    /** Proveedor de IA conversacional (Gemini por defecto, Anthropic/proxy compatible). */
+    val llmProvider: LlmProvider = LlmProvider.GEMINI,
+    /** Modelo opcional (ej. "gemini-2.5-flash"). Vacío = default del proveedor. */
+    val llmModel: String = "",
+    /** URL de proxy opcional (o obligatoria en Anthropic /v1/messages). */
     val llmEndpoint: String = "",
-    /** SOLO DESARROLLO. En producción la key vive en tu backend, nunca en el dispositivo. */
+    /** SOLO DESARROLLO / USO PERSONAL. En producción la key vive en tu backend, nunca en el dispositivo. */
     val llmApiKey: String = "",
 )
 
@@ -49,6 +58,8 @@ class SettingsStore(private val context: Context) {
         val sprite = stringPreferencesKey("sprite")
         val x = intPreferencesKey("mascot_x")
         val y = intPreferencesKey("mascot_y")
+        val llmProvider = stringPreferencesKey("llm_provider")
+        val llmModel = stringPreferencesKey("llm_model")
         val llmUrl = stringPreferencesKey("llm_endpoint")
         val llmKey = stringPreferencesKey("llm_key")
     }
@@ -63,6 +74,9 @@ class SettingsStore(private val context: Context) {
 
     private fun read(p: Preferences): AssistantSettings {
         val d = AssistantSettings()
+        val endpoint = p[K.llmUrl] ?: d.llmEndpoint
+        val provider = p[K.llmProvider]?.let { n -> LlmProvider.entries.firstOrNull { it.name == n } }
+            ?: if (endpoint.isNotBlank()) LlmProvider.ANTHROPIC else d.llmProvider
         return AssistantSettings(
             wakeWord = p[K.wake] ?: d.wakeWord,
             wakeAliases = p[K.aliases]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: d.wakeAliases,
@@ -74,7 +88,9 @@ class SettingsStore(private val context: Context) {
             spriteId = p[K.sprite]?.let { n -> SpriteId.entries.firstOrNull { it.name == n } } ?: d.spriteId,
             mascotX = p[K.x] ?: d.mascotX,
             mascotY = p[K.y] ?: d.mascotY,
-            llmEndpoint = p[K.llmUrl] ?: d.llmEndpoint,
+            llmProvider = provider,
+            llmModel = p[K.llmModel] ?: d.llmModel,
+            llmEndpoint = endpoint,
             llmApiKey = p[K.llmKey] ?: d.llmApiKey,
         )
     }
@@ -90,6 +106,8 @@ class SettingsStore(private val context: Context) {
         p[K.sprite] = s.spriteId.name
         p[K.x] = s.mascotX
         p[K.y] = s.mascotY
+        p[K.llmProvider] = s.llmProvider.name
+        p[K.llmModel] = s.llmModel
         p[K.llmUrl] = s.llmEndpoint
         p[K.llmKey] = s.llmApiKey
     }

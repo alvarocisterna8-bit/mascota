@@ -24,9 +24,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mascota.ai.GeminiConfig
 import com.mascota.asistente.data.AssistantSettings
+import com.mascota.asistente.data.LlmProvider
 import com.mascota.asistente.data.SettingsStore
 import com.mascota.asistente.voice.wake.WakeNameRules
 import com.mascota.forcegui.SpriteId
@@ -138,14 +141,61 @@ fun SettingsScreen(
         }
 
         Text("Cerebro conversacional (opcional)", fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(
-            value = s.llmEndpoint,
-            onValueChange = { v -> save { it.copy(llmEndpoint = v.trim()) } },
-            label = { Text("URL de tu proxy compatible con /v1/messages") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text("Sin URL, la mascota igual responde cotizaciones del dólar.", fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = s.llmProvider == LlmProvider.GEMINI,
+                onClick = { save { it.copy(llmProvider = LlmProvider.GEMINI) } },
+                label = { Text("Gemini") },
+            )
+            FilterChip(
+                selected = s.llmProvider == LlmProvider.ANTHROPIC,
+                onClick = { save { it.copy(llmProvider = LlmProvider.ANTHROPIC) } },
+                label = { Text("Anthropic / Proxy") },
+            )
+        }
+
+        if (s.llmProvider == LlmProvider.GEMINI) {
+            OutlinedTextField(
+                value = s.llmApiKey,
+                onValueChange = { v -> save { it.copy(llmApiKey = v.trim()) } },
+                label = { Text("API key de Gemini (uso personal / desarrollo)") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.llmModel,
+                onValueChange = { v -> save { it.copy(llmModel = v.trim()) } },
+                label = { Text("Modelo (opcional, por defecto ${GeminiConfig.DEFAULT_MODEL})") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.llmEndpoint,
+                onValueChange = { v -> save { it.copy(llmEndpoint = v.trim()) } },
+                label = { Text("URL de proxy opcional (dejar vacío para usar Google AI)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Sin API key ni proxy, la mascota igual responde cotizaciones del dólar.", fontSize = 12.sp)
+        } else {
+            OutlinedTextField(
+                value = s.llmEndpoint,
+                onValueChange = { v -> save { it.copy(llmEndpoint = v.trim()) } },
+                label = { Text("URL de tu proxy compatible con /v1/messages") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.llmApiKey,
+                onValueChange = { v -> save { it.copy(llmApiKey = v.trim()) } },
+                label = { Text("API key opcional (solo desarrollo)") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Sin URL, la mascota igual responde cotizaciones del dólar.", fontSize = 12.sp)
+        }
     }
 }
 
